@@ -22,9 +22,7 @@ class UIManager {
     this.filteredDevices = []; // Store filtered devices
     this.originalDeviceList = []; // Store original device list
     this.activeMovement = null;
-    this.videoCard = null;
-    this.videoPlaceholder = null;
-    this.videoFloating = false;
+    this.videoDeviceId = null;
 
     // Bind event handlers
     this.handleDeviceListUpdate = this.handleDeviceListUpdate.bind(this);
@@ -45,15 +43,7 @@ class UIManager {
     // Get DOM elements
     this.deviceListContainer = document.getElementById('device-list');
     this.videoPreviewContainer = document.getElementById('video-preview-container');
-    this.videoCard = this.videoPreviewContainer?.closest('.video-card');
-    if (this.videoCard) {
-      this.videoPlaceholder = document.createElement('div');
-      this.videoPlaceholder.className = 'video-card-placeholder';
-      this.videoCard.parentNode.insertBefore(this.videoPlaceholder, this.videoCard);
-      this.updateVideoFloating = this.updateVideoFloating.bind(this);
-      window.addEventListener('scroll', this.updateVideoFloating, { passive: true });
-      window.addEventListener('resize', this.updateVideoFloating);
-    }
+    this.deviceConsole = this.videoPreviewContainer.closest('.device-console');
     const deviceSearchInput = document.getElementById('device-search');
 
     // Bind control events
@@ -69,7 +59,6 @@ class UIManager {
     // Initial render
     this.originalDeviceList = this.mqttClient.getDeviceList();
     this.renderDeviceList(this.originalDeviceList);
-    this.updateVideoFloating();
   }
 
   /**
@@ -200,10 +189,13 @@ class UIManager {
 
     // Handle device detail page controls
     document.addEventListener('click', (event) => {
-      const target = event.target;
+      const target = event.target.closest('button');
+      if (!target) return;
 
       // Back to devices button
-      if (target.id === 'back-to-devices') {
+      if (target.matches('.nav-item') && this.videoDeviceId) {
+        this.stopVideoCommunication(this.videoDeviceId);
+      } else if (target.id === 'back-to-devices') {
         this.showDeviceList();
       }
       // Start video button on device detail page
@@ -247,21 +239,18 @@ class UIManager {
 
       event.preventDefault();
       button.setPointerCapture?.(event.pointerId);
-      this.startMovement(button);
+      this.startMovement(button, event.pointerId);
     });
 
-    document.addEventListener('pointerup', (event) => {
-      const button = event.target.closest?.('.movement-btn');
-      if (button) button.releasePointerCapture?.(event.pointerId);
-      this.stopMovement(button);
-    });
-
-    document.addEventListener('pointercancel', (event) => {
-      this.stopMovement(event.target.closest?.('.movement-btn'));
-    });
-
-    document.addEventListener('lostpointercapture', (event) => {
-      this.stopMovement(event.target.closest?.('.movement-btn'));
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      document.addEventListener(type, (event) => {
+        if (event.pointerId === this.activeMovement?.pointerId) this.stopMovement();
+      });
+    }
+    window.addEventListener('blur', () => this.stopMovement());
+    window.addEventListener('pagehide', () => this.stopMovement());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.stopMovement();
     });
 
     document.addEventListener('click', (event) => {
@@ -273,37 +262,45 @@ class UIManager {
     });
 
     document.addEventListener('fullscreenchange', () => {
-      this.videoPreviewContainer?.classList.toggle('is-fullscreen', document.fullscreenElement === this.videoPreviewContainer);
+      this.setVideoFullscreen(document.fullscreenElement === this.videoPreviewContainer);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !document.fullscreenElement) this.setVideoFullscreen(false);
     });
   }
 
-  /** Keeps the live preview visible as the user scrolls to the controls. */
-  updateVideoFloating() {
-    if (!this.videoCard || !this.currentVideoElement || window.innerWidth > 767 || document.fullscreenElement) return;
-    const rect = this.videoCard.getBoundingClientRect();
-    const shouldFloat = rect.bottom < 8;
-    if (shouldFloat === this.videoFloating) return;
-
-    this.videoFloating = shouldFloat;
-    this.videoCard.classList.toggle('video-floating', shouldFloat);
-    this.videoPlaceholder.style.height = shouldFloat ? `${this.videoCard.offsetHeight}px` : '0px';
-    this.videoPlaceholder.classList.toggle('is-visible', shouldFloat);
+  setVideoFullscreen(enabled) {
+    this.stopMovement();
+    this.videoPreviewContainer.classList.toggle('is-fullscreen', enabled);
+    document.documentElement.classList.toggle('video-fullscreen', enabled);
+    const button = document.getElementById('video-fullscreen-btn');
+    const label = enabled ? '退出全屏' : '全屏控制';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.querySelector('span').textContent = label;
+    button.querySelector('i').className = enabled ? 'fas fa-compress' : 'fas fa-expand';
   }
 
   /** Uses the browser Fullscreen API, with a CSS fallback for iOS browsers. */
   async toggleVideoFullscreen() {
-    if (!this.videoPreviewContainer) return;
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen?.();
-      } else if (this.videoPreviewContainer.requestFullscreen) {
-        await this.videoPreviewContainer.requestFullscreen();
-      } else {
-        this.videoPreviewContainer.classList.toggle('is-fullscreen');
+    const container = this.videoPreviewContainer;
+    if (document.fullscreenElement === container) {
+      this.stopMovement();
+      await document.exitFullscreen().catch(console.warn);
+    } else if (container.classList.contains('is-fullscreen')) {
+      this.setVideoFullscreen(false);
+    } else if (this.currentVideoElement) {
+      this.stopMovement();
+      if (container.requestFullscreen && document.fullscreenEnabled) {
+        try {
+          await container.requestFullscreen();
+          if (!this.currentVideoElement) await document.exitFullscreen();
+          return;
+        } catch (error) {
+          console.warn('Using in-page fullscreen:', error);
+        }
       }
-    } catch (error) {
-      console.warn('Fullscreen mode unavailable, using in-page fullscreen:', error);
-      this.videoPreviewContainer.classList.toggle('is-fullscreen');
+      if (this.currentVideoElement) this.setVideoFullscreen(true);
     }
   }
 
@@ -320,13 +317,13 @@ class UIManager {
   }
 
   /** Starts a movement command and repeats it every 100ms while held. */
-  startMovement(button) {
+  startMovement(button, pointerId) {
     const deviceId = document.getElementById('current-device-id')?.textContent;
     const command = button?.getAttribute('data-command');
     if (!deviceId || !command) return;
 
     this.stopMovement();
-    this.activeMovement = { button, deviceId, command, timer: null };
+    this.activeMovement = { button, deviceId, command, pointerId, timer: null };
     button.classList.add('is-pressed');
     this.sendControlCommand(deviceId, command);
 
@@ -340,9 +337,9 @@ class UIManager {
   }
 
   /** Stops a held movement button and tells the car to stop. */
-  stopMovement(button) {
+  stopMovement() {
     const active = this.activeMovement;
-    if (!active || (button && active.button !== button)) return;
+    if (!active) return;
 
     window.clearInterval(active.timer);
     active.button.classList.remove('is-pressed');
@@ -397,6 +394,8 @@ class UIManager {
    * Shows the device list view.
    */
   showDeviceList() {
+    this.stopMovement();
+    if (this.videoDeviceId) this.stopVideoCommunication(this.videoDeviceId);
     // Hide all content views
     document.querySelectorAll('.content-view').forEach(view => {
       view.classList.remove('active');
@@ -419,29 +418,40 @@ class UIManager {
       return;
     }
 
-    // Remove existing video element if present
-    if (this.currentVideoElement) {
-      this.currentVideoElement.srcObject = stream;
-    } else {
-      // Remove only the waiting state so the video action/control overlays remain.
-      this.videoPreviewContainer.querySelector('.empty-state')?.remove();
-      const videoElement = document.createElement('video');
-      videoElement.id = 'video-preview';
-      videoElement.className = 'video-preview-element';
-      videoElement.autoplay = true;
-      videoElement.controls = true;
-      videoElement.muted = true;
-      videoElement.setAttribute('playsinline', '');
-      videoElement.playsInline = true;
-      // Set the stream as the video source
-      videoElement.srcObject = stream;
-
-      // Add to container
-      this.videoPreviewContainer.appendChild(videoElement);
-      this.currentVideoElement = videoElement;
-      this.videoPreviewContainer.classList.add('has-video');
-      this.updateVideoFloating();
+    if (!stream || this.currentVideoElement?.srcObject === stream) return;
+    if (!this.currentVideoElement) {
+      // Native video fullscreen would hide the sibling driving controls.
+      const video = document.createElement('video');
+      video.id = 'video-preview';
+      video.className = 'video-preview-element';
+      video.autoplay = true;
+      video.muted = true;
+      video.playsInline = true;
+      this.videoPreviewContainer.prepend(video);
+      this.currentVideoElement = video;
+      this.deviceConsole.classList.add('has-video');
+      document.getElementById('video-pip-btn').hidden =
+        !document.pictureInPictureEnabled || !video.requestPictureInPicture;
     }
+    this.currentVideoElement.srcObject = stream;
+    stream.addEventListener('inactive', () => {
+      if (this.currentVideoElement?.srcObject === stream) this.clearVideoPreview();
+    }, { once: true });
+  }
+
+  clearVideoPreview() {
+    this.setVideoFullscreen(false);
+    if (document.fullscreenElement === this.videoPreviewContainer) {
+      document.exitFullscreen().catch(console.warn);
+    }
+    const video = this.currentVideoElement;
+    if (video) {
+      if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(console.warn);
+      video.srcObject = null;
+      video.remove();
+      this.currentVideoElement = null;
+    }
+    this.deviceConsole.classList.remove('has-video');
   }
 
   showAudioPlay(stream) {
@@ -504,7 +514,7 @@ class UIManager {
    * @param {MediaStream} stream The received remote stream.
    */
   handleRemoteStreamVideoReceived(stream) {
-    this.showVideoPreview(stream);
+    if (this.videoDeviceId) this.showVideoPreview(stream);
   }
 
   handleRemoteStreamAudioReceived(stream) {
@@ -517,6 +527,7 @@ class UIManager {
    */
   startVideoPreview(deviceId) {
     console.log(`Starting video preview for device: ${deviceId}`);
+    this.videoDeviceId = deviceId;
     this.webRTCManager.startVideoPreview(deviceId);
   }
 
@@ -535,13 +546,9 @@ class UIManager {
    */
   stopVideoCommunication(deviceId) {
     console.log(`Stopping communication with device: ${deviceId}`);
+    this.videoDeviceId = null;
+    this.clearVideoPreview();
     this.webRTCManager.stopVideoCommunication(deviceId);
-
-    // Remove video preview if it exists
-    if (this.currentVideoElement) {
-      this.currentVideoElement.remove();
-      this.currentVideoElement = null;
-    }
   }
 
   stopAudioCommunication(deviceId) {

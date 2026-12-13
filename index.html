@@ -280,7 +280,7 @@
             </div>
           </div>
 
-          <div class="row">
+          <div class="row device-console">
             <!-- Video and Controls -->
             <div class="col-lg-8">
               <!-- Video Section -->
@@ -303,8 +303,8 @@
                       <p>等待视频流...</p>
                     </div>
                     <div class="video-action-bar" aria-label="视频操作">
-                      <button type="button" class="video-action-btn" id="video-fullscreen-btn" title="全屏控制"><i class="fas fa-expand"></i><span>全屏控制</span></button>
-                      <button type="button" class="video-action-btn" id="video-pip-btn" title="画中画"><i class="fas fa-clone"></i><span>画中画</span></button>
+                      <button type="button" class="video-action-btn" id="video-fullscreen-btn" title="全屏控制" aria-label="全屏控制"><i class="fas fa-expand"></i><span>全屏控制</span></button>
+                      <button type="button" class="video-action-btn" id="video-pip-btn" title="画中画" aria-label="画中画" hidden><i class="fas fa-clone"></i><span>画中画</span></button>
                     </div>
                     <div class="video-fullscreen-controls" aria-label="全屏小车控制">
                       <button type="button" class="btn btn-lg btn-dark movement-btn" data-command="move_forward" aria-label="前进"><i class="fas fa-arrow-up"></i></button>
@@ -396,7 +396,7 @@
               </div>
 
               <!-- Movement Controls -->
-              <div class="card mb-4">
+              <div class="card mb-4 movement-card">
                 <div class="card-header">
                   <h5 class="mb-0">移动控制</h5>
                 </div>
